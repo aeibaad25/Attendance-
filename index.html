@@ -127,8 +127,8 @@ function log(text) {
 }
 const getUser = id => db.users.find(u => u.id === id);
 const missing = u => [
-  !u.name && "Full Name", !u.idCard && "ID Card Number", !u.credential && "Mobile Fingerprint",
-  !u.nfc && "NFC Card", !u.email1 && "Primary Gmail"].filter(Boolean);
+  !u.name && "Full Name", !u.idCard && "ID Card Number", !u.credential && !u.nfc && "Fingerprint or NFC Card",
+  !u.email1 && "Primary Gmail"].filter(Boolean);
 const regBadge = u => badge(!missing(u).length, "Registration complete", "Draft / incomplete");
 const emailState = (u, n) => !u["email" + n] ? '<span class="badge muted">Not provided</span>'
   : badge(u["verified" + n], "Verified", "Not verified");
@@ -271,7 +271,7 @@ function readNfc() {
 const cardOwner = (serial, exceptId) => db.users.find(u => u.id !== exceptId && u.nfc && u.nfc.serial === serial);
 const nfcInfo = n => n ? `<dl><dt>Card identifier</dt><dd class="mono">${esc(n.serial)}</dd>
   <dt>NDEF records</dt><dd>${esc(n.records.join(", ") || "none")}</dd><dt>Scanned</dt><dd>${esc(when(n.scannedAt))}</dd></dl>` : "";
-const NFC_NOTE = `<div class="note">Web NFC works only in Chrome on Android with NFC switched on, over HTTPS/localhost, with the screen unlocked. Mainly NDEF-compatible tags work; bank cards, many MIFARE Classic and 125 kHz RFID cards will not. A card identifier can be cloned, which is why fingerprint is also required.</div>`;
+const NFC_NOTE = `<div class="note">Web NFC works only in Chrome on Android with NFC switched on, over HTTPS/localhost, with the screen unlocked. Mainly NDEF-compatible tags work; bank cards, many MIFARE Classic and 125 kHz RFID cards will not. A card identifier can be cloned, so a card alone is weaker than fingerprint.</div>`;
 const FP_NOTE = `<div class="note">WebAuthn asks Android to verify you and returns only a cryptographic proof. This page never sees or stores a fingerprint image or template. Android may offer PIN/pattern instead of fingerprint, and the browser cannot tell which was used. Any finger enrolled on that phone will pass. This is <b>not</b> enrollment on an ESP32 fingerprint sensor.</div>`;
 
 /* ========== email backend ========== */
@@ -331,61 +331,68 @@ const app = $("#app");
 const screens = {};
 let session = null; // attendance in progress
 
+async function mark(user, method) {
+  const now = new Date();
+  const mine = db.attendance.filter(a => a.userId === user.id && a.date === dayKey(now));
+  if (mine.some(a => now.getTime() - a.ts < 60000)) throw new Error("Attendance for " + user.name + " was just recorded. Wait a minute.");
+  if (mine.some(a => a.type === "check-out")) throw new Error("Check-in and check-out are already recorded today.");
+  const type = mine.length ? "check-out" : "check-in";
+  const rec = { id: uid("att"), userId: user.id, name: user.name, idCard: user.idCard, nfcSerial: method === "nfc" ? user.nfc.serial : null,
+    ts: now.getTime(), date: dayKey(now), time: hhmm(now), type, method,
+    status: type === "check-out" ? "Checked out" : hhmm(now) > db.settings.lateAfter ? "Late" : "Present",
+    nfcVerified: method === "nfc", fingerprintVerified: method === "fingerprint", source: "browser-demo", deviceId: db.deviceId };
+  db.attendance.unshift(rec);
+  if (!save()) { db.attendance.shift(); throw new Error("Attendance was not saved."); }
+  session = { userId: user.id, method, text: `${rec.status} (${type} ${rec.time})` };
+  log(`${user.name}: ${type} by ${method}`); toast("Attendance recorded for " + user.name);
+  notify(user, rec);
+}
+const onHome = () => !location.hash || location.hash === "#home";
+
 screens.home = () => {
   const probs = [webauthnProblem(), nfcProblem()].filter(Boolean);
   const u = session && getUser(session.userId);
-  const todays = u ? db.attendance.filter(a => a.userId === u.id && a.date === dayKey()) : [];
+  const fpUsers = db.users.filter(x => x.credential);
   app.innerHTML = `
   <div class="card center"><div class="clock" id="clock"></div><div id="date" class="muted"></div></div>
   <div class="two">
-  <div class="card"><h3>🛡️ Dual-factor attendance</h3>
-    <p><b>Step 1:</b> tap your NFC card. <b>Step 2:</b> verify your fingerprint.</p>
-    <div class="row"><button id="aNfc">💳 1. Scan NFC Card</button>
-    <button id="aFp" ${u ? "" : "disabled"}>👆 2. Verify Fingerprint</button>
-    <button class="alt" id="aReset">Reset</button></div>
+  <div class="card"><h3>🛡️ Mark attendance (NFC card OR fingerprint)</h3>
+    <p><b>Option A:</b> tap your NFC card.</p>
+    <div class="row"><button id="aNfc">💳 Scan NFC Card</button></div>
+    <p style="margin-top:14px"><b>Option B:</b> choose your name, then verify your fingerprint.</p>
+    <select id="aUser"><option value="">— choose your name —</option>${fpUsers.map(x => `<option value="${esc(x.id)}">${esc(x.name)} (${esc(x.idCard)})</option>`).join("")}</select>
+    <div class="row"><button id="aFp">👆 Verify Fingerprint</button><button class="alt" id="aReset">Reset</button></div>
+    ${fpUsers.length ? "" : '<p class="muted" style="margin-top:6px">No user has a registered fingerprint yet.</p>'}
     <p class="muted" id="aMsg" style="margin-top:8px"></p>
   </div>
   <div class="card"><h3>📋 Attendance status</h3><dl>
     <dt>User Name</dt><dd>${esc(u?.name || "—")}</dd>
     <dt>ID Card Number</dt><dd>${esc(u?.idCard || "—")}</dd>
-    <dt>NFC verification</dt><dd>${badge(!!u, "Card matched", "Waiting")}</dd>
-    <dt>Fingerprint verification</dt><dd>${badge(session?.done, "Fingerprint Verified", "Waiting")}</dd>
-    <dt>Attendance Status</dt><dd>${session?.done ? `<b class="ok">${esc(session.done)}</b>` : todays.length ? esc(todays.map(a => a.type + " " + a.time).join(", ")) : "Not marked"}</dd>
+    <dt>NFC verification</dt><dd>${badge(session?.method === "nfc", "Card matched", "Not used")}</dd>
+    <dt>Fingerprint verification</dt><dd>${badge(session?.method === "fingerprint", "Fingerprint Verified", "Not used")}</dd>
+    <dt>Attendance Status</dt><dd>${session ? `<b class="ok">${esc(session.text)}</b>` : "Not marked"}</dd>
   </dl></div></div>
   ${probs.length ? `<div class="card"><h3>⚠️ Device check</h3>${probs.map(p => `<p class="warn">• ${esc(p)}</p>`).join("")}</div>` : ""}`;
   tick();
   $("#aReset").onclick = () => { stopNfc(); session = null; render(); };
   $("#aNfc").onclick = e => busy(e.currentTarget, async () => {
-    session = null; $("#aFp").disabled = true; $("#aMsg").textContent = "Hold the card against the back of the phone…";
+    session = null; $("#aMsg").textContent = "Hold the card against the back of the phone…";
     try {
       const card = await readNfc();
-      if (location.hash.slice(1) && !location.hash.startsWith("#home")) return;
+      if (!onHome()) return;
       const user = cardOwner(card.serial);
       if (!user) throw new Error("Unknown card " + card.serial + ". Ask the admin to register it.");
       if (missing(user).length) throw new Error("Registration is incomplete for " + user.name + ".");
-      session = { userId: user.id, at: Date.now() };
-      render();
+      await mark(user, "nfc"); render();
     } finally { if ($("#aMsg")) $("#aMsg").textContent = ""; }
   });
   $("#aFp").onclick = e => busy(e.currentTarget, async () => {
-    const s = session, user = s && getUser(s.userId);
-    if (!user || s.done || Date.now() - s.at > 90000) { session = null; render(); throw new Error("Scan the NFC card again (valid for 90 seconds, once)."); }
+    const user = getUser($("#aUser").value);
+    if (!user) throw new Error("Choose your name first.");
+    if (missing(user).length) throw new Error("Registration is incomplete for " + user.name + ".");
     await verifyPasskey(user);
-    if (session !== s || s.done) return;
-    const now = new Date();
-    const mine = db.attendance.filter(a => a.userId === user.id && a.date === dayKey(now));
-    if (mine.some(a => a.type === "check-out")) throw new Error("Check-in and check-out are already recorded today.");
-    const type = mine.length ? "check-out" : "check-in";
-    const rec = { id: uid("att"), userId: user.id, name: user.name, idCard: user.idCard, nfcSerial: user.nfc.serial,
-      ts: now.getTime(), date: dayKey(now), time: hhmm(now), type,
-      status: type === "check-out" ? "Checked out" : hhmm(now) > db.settings.lateAfter ? "Late" : "Present",
-      nfcVerified: true, fingerprintVerified: true, source: "browser-demo", deviceId: db.deviceId };
-    db.attendance.unshift(rec);
-    if (!save()) { db.attendance.shift(); return; }
-    s.done = `${rec.status} (${type} ${rec.time})`;
-    log(`${user.name}: ${type}`); toast("Attendance recorded for " + user.name);
-    if (location.hash === "" || location.hash === "#home") render();
-    notify(user, rec);
+    if (!onHome()) return;
+    await mark(user, "fingerprint"); render();
   });
 };
 function tick() {
@@ -461,9 +468,9 @@ screens.register = id => {
     <label for="name">1. Full Name *</label><input id="name" maxlength="80" value="${val("name")}" autocomplete="off">
     <label for="idCard">2. ID Card Number * <span class="muted">(printed ID, not the NFC chip)</span></label><input id="idCard" maxlength="40" value="${val("idCard")}" autocomplete="off">
   </div>
-  <div class="card"><h3>3. Mobile Fingerprint *</h3><p id="fpS"></p>
+  <div class="card"><h3>3. Mobile Fingerprint <span class="muted">(fingerprint OR NFC is required)</span></h3><p id="fpS"></p>
     <div class="row"><button type="button" id="fpB"></button></div>${FP_NOTE}</div>
-  <div class="card"><h3>4. NFC Card *</h3><div id="nfcS"></div>
+  <div class="card"><h3>4. NFC Card <span class="muted">(fingerprint OR NFC is required)</span></h3><div id="nfcS"></div>
     <div class="row"><button type="button" id="nfcB"></button><button type="button" class="alt" id="nfcX">Stop scan</button></div>${NFC_NOTE}</div>
   <div class="card">
     <label for="email1">5. Primary Gmail Address *</label><input id="email1" inputmode="email" autocapitalize="off" value="${val("email1")}" autocomplete="off">
@@ -512,8 +519,7 @@ screens.register = id => {
     if (d.nfc && cardOwner(d.nfc.serial, old?.id)) errs.push("This NFC card belongs to another user.");
     if (!draft) {
       if (!email1) errs.push("Primary Gmail Address is required.");
-      if (!d.credential) errs.push("Mobile Fingerprint Registration is required.");
-      if (!d.nfc) errs.push("NFC Card Registration is required.");
+      if (!d.credential && !d.nfc) errs.push("Register at least one: Mobile Fingerprint or NFC Card.");
     }
     if (errs.length) return $("#e").textContent = errs.join("\n");
     const u = { ...(getUser(old?.id) || { id: uid("usr"), createdAt: Date.now(), source: "browser-demo" }),
@@ -607,7 +613,7 @@ screens.fingerprint = id => {
     res.textContent = "✔ Fingerprint Verified at " + new Date().toLocaleTimeString() + " (no attendance recorded)";
     log("Authentication test passed for " + u.name);
   });
-  $("#rm").onclick = async () => { if (await ask("Remove fingerprint?", "The user cannot mark attendance until a new one is registered.", "Remove")) update(null, "Fingerprint removed"); };
+  $("#rm").onclick = async () => { if (await ask("Remove fingerprint?", "The user cannot use fingerprint attendance until a new one is registered.", "Remove")) update(null, "Fingerprint removed"); };
 };
 
 screens.nfc = id => {
@@ -634,7 +640,7 @@ screens.nfc = id => {
     $("#found").innerHTML = `<div class="card"><h3>Detected card</h3>${nfcInfo(card)}<div class="row"><button id="link">Associate with ${esc(u.name)}</button></div></div>`;
     $("#link").onclick = () => cardOwner(card.serial, u.id) ? toast("Card is already in use.", true) : update(card, "NFC card associated");
   });
-  $("#rm").onclick = async () => { if (await ask("Remove NFC card?", "The user cannot mark attendance until a card is registered.", "Remove")) update(null, "NFC card removed"); };
+  $("#rm").onclick = async () => { if (await ask("Remove NFC card?", "The user cannot use NFC attendance until a card is registered.", "Remove")) update(null, "NFC card removed"); };
 };
 
 screens.email = id => {
@@ -694,7 +700,7 @@ screens.settings = () => {
     ${row("Admin password", "Secure context in most browsers")}
     ${row("Fingerprint (WebAuthn)", "HTTPS or localhost + screen lock/biometric")}
     ${row("NFC scan (Web NFC)", "HTTPS or localhost + Chrome on Android + NFC hardware")}
-    ${row("Attendance marking", "Both of the above")}
+    ${row("Attendance marking", "Either fingerprint or NFC card (whichever the user has registered)")}
     ${row("Email verification and notifications", "Your own backend server")}
     ${row("ESP32 reader, sensor, sync", "Hardware + firmware + backend (future)")}</table></div>`;
   $("#f").onsubmit = e => {
@@ -730,8 +736,8 @@ screens.history = () => {
   const draw = () => {
     $("#list").innerHTML = filtered().map(a => `<div class="item"><div><b>${esc(a.name)}</b> <small class="muted">ID ${esc(a.idCard)}</small><br>
       ${esc(a.date)} ${esc(a.time)} · ${esc(a.type)} · <b>${esc(a.status)}</b><br>
-      ${badge(a.nfcVerified, "NFC", "NFC")} ${badge(a.fingerprintVerified, "Fingerprint", "Fingerprint")}
-      <span class="badge muted">${a.source === "esp32" ? "ESP32 hardware" : "Browser demo"}</span>${a.editedAt ? ' <span class="badge warn">Edited by admin</span>' : ""}
+      ${badge(a.nfcVerified, "NFC", "NFC not used")} ${badge(a.fingerprintVerified, "Fingerprint", "Fingerprint not used")}
+      <span class="badge muted">${a.source === "esp32" ? "ESP32 hardware" : "Browser demo"}</span> <span class="badge muted">${esc(a.method || "legacy")}</span>${a.editedAt ? ' <span class="badge warn">Edited by admin</span>' : ""}
       ${a.note ? `<br><small>📝 ${esc(a.note)}</small>` : ""}</div>
       <div class="row"><button class="alt" data-edit="${esc(a.id)}">Edit</button><button class="danger" data-del="${esc(a.id)}">Delete</button></div></div>`).join("")
       || '<p class="muted">No attendance records.</p>';
@@ -760,7 +766,7 @@ screens.history = () => {
   $("#all").onclick = () => { $("#day").value = ""; draw(); };
   $("#csv").onclick = () => {
     const rows = filtered(); if (!rows.length) return toast("Nothing to export.", true);
-    const cols = ["date", "time", "type", "status", "name", "idCard", "nfcVerified", "fingerprintVerified", "source", "note"];
+    const cols = ["date", "time", "type", "status", "name", "idCard", "method", "nfcVerified", "fingerprintVerified", "source", "note"];
     const cell = v => { let s = String(v ?? ""); if (/^[=+\-@]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
     download("attendance.csv", [cols.join(","), ...rows.map(r => cols.map(c => cell(r[c])).join(","))].join("\n"), "text/csv");
   };
