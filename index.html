@@ -1,0 +1,859 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#07112b">
+<title>ATHAAR EHSAAS – ESP32 Attendance System</title>
+<!--
+  ATHAAR EHSAAS – ESP32 ATTENDANCE SYSTEM
+  Project owner: Athaar Ehsaas Ibaad
+
+  WORKS IN ANY MODERN BROWSER : screens, user management, on-screen keyboard, local storage, search, export
+  NEEDS HTTPS or localhost     : WebAuthn (fingerprint / passkey), Web NFC
+  NEEDS COMPATIBLE HARDWARE    : phone with screen lock + fingerprint; NFC phone + Chrome for Android
+  NEEDS A BACKEND SERVER       : sending email, verifying email, email notifications
+
+  EMAIL BACKEND CONTRACT (set the base URL in System Settings; enable CORS on the server)
+    POST {base}/send-code  {email, userId}        -> 200 {"sent": true}
+    POST {base}/verify     {email, userId, code}  -> 200 {"verified": true}
+    POST {base}/notify     {to:[...], subject, text, record} -> 200 {"sent": true}
+  Never put a Gmail password or API key in this file. Keep it on the server.
+  The server must also rate-limit and authenticate these endpoints before real use.
+-->
+<style>
+:root{--bg:#061027;--card:#0d1b3d;--card2:#112450;--line:#1f3a75;--text:#e8f1ff;--muted:#8fa6cf;--blue:#2f7bff;--cyan:#22e0f5;--ok:#2ee59d;--warn:#ffc857;--bad:#ff5d73}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,-apple-system,Roboto,Segoe UI,sans-serif;background:radial-gradient(circle at 80% -10%,#12337a 0,transparent 45%),var(--bg);background-attachment:fixed;color:var(--text);min-height:100vh;line-height:1.45}
+body.kb-open{padding-bottom:310px}
+header{position:sticky;top:0;z-index:20;background:#061027ee;border-bottom:1px solid var(--line);padding:10px 14px}
+header h1{font-size:14px;letter-spacing:.8px;background:linear-gradient(90deg,var(--cyan),var(--blue));-webkit-background-clip:text;background-clip:text;color:transparent}
+header small{color:var(--muted);font-size:11px}
+nav{display:flex;gap:6px;overflow-x:auto;padding-top:8px}
+nav a{white-space:nowrap;color:var(--muted);text-decoration:none;font-size:13px;padding:7px 11px;border-radius:20px;border:1px solid var(--line);transition:.2s}
+nav a.on{background:linear-gradient(90deg,var(--blue),#1596c9);color:#fff;border-color:transparent}
+main{max-width:980px;margin:0 auto;padding:14px;animation:in .25s ease}
+@keyframes in{from{opacity:0;transform:translateY(6px)}}
+h2{font-size:19px;margin:4px 0 12px}h3{font-size:15px;margin-bottom:8px;color:var(--cyan)}
+.card{background:linear-gradient(160deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:12px;box-shadow:0 8px 24px #0004}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-bottom:12px}
+@media(min-width:700px){.grid{grid-template-columns:repeat(3,1fr)}.two{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start}}
+.stat{margin:0}.stat b{display:block;font-size:26px;color:var(--cyan)}.stat span{font-size:12px;color:var(--muted)}
+label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
+input,select,textarea{width:100%;background:#071435;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:11px;font:inherit}
+input:focus,select:focus,textarea:focus{outline:2px solid var(--cyan);border-color:transparent}
+button,.btn{background:linear-gradient(90deg,var(--blue),#1596c9);border:0;color:#fff;border-radius:11px;padding:10px 14px;font:600 14px system-ui;cursor:pointer;text-decoration:none;display:inline-block;transition:.15s}
+button:active,.btn:active{transform:scale(.96)}
+button:disabled{opacity:.45;cursor:not-allowed}
+.alt{background:#0a1a40;border:1px solid var(--line)}.danger{background:#a3283f}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}
+.badge{display:inline-block;font-size:11px;font-weight:700;padding:3px 9px;border-radius:12px;border:1px solid currentColor}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}.muted{color:var(--muted)}
+.note{font-size:12.5px;color:var(--muted);border-left:3px solid var(--cyan);padding:6px 10px;margin-top:10px;background:#07143599;border-radius:0 8px 8px 0}
+.err{color:var(--bad);font-size:13px;margin-top:6px;white-space:pre-line}
+.clock{font-size:46px;font-weight:800;text-align:center;font-variant-numeric:tabular-nums;color:var(--cyan);text-shadow:0 0 22px #22e0f566}
+.center{text-align:center}
+dl{display:grid;grid-template-columns:auto 1fr;gap:7px 12px;font-size:14px}dt{color:var(--muted)}dd{text-align:right;overflow-wrap:anywhere}
+.item{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:11px 0;border-bottom:1px solid var(--line)}
+.item:last-child{border:0}.item div{overflow-wrap:anywhere}
+.mono{font-family:ui-monospace,monospace;font-size:12px;overflow-wrap:anywhere}
+table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;padding:7px 5px;border-bottom:1px solid var(--line);vertical-align:top}
+#toast{position:fixed;left:12px;right:12px;top:12px;z-index:60;pointer-events:none}
+#toast div{background:#10265a;border:1px solid var(--cyan);border-radius:12px;padding:11px 14px;margin:0 auto 6px;max-width:520px;font-size:14px;animation:in .2s;white-space:pre-line}
+#toast div.bad{border-color:var(--bad);color:#ffd5db}
+#modal{position:fixed;inset:0;background:#000a;z-index:30;display:none;overflow:auto;padding:30px 14px 320px}
+#modal>div{max-width:460px;margin:0 auto}
+#kb{position:fixed;bottom:0;left:0;right:0;z-index:40;background:#081537;border-top:2px solid var(--cyan);padding:6px 4px;display:none;user-select:none;touch-action:manipulation}
+#kb .kr{display:flex;gap:4px;justify-content:center;margin-bottom:5px;max-width:700px;margin-inline:auto}
+#kb button{flex:1;min-width:0;padding:10px 0;background:#15296b;border-radius:7px;font-size:15px}
+#kb button.wide{flex:1.7;font-size:12px}#kb button.space{flex:4}#kb button.on{background:var(--blue)}
+</style>
+</head>
+<body>
+<header>
+  <h1>ATHAAR EHSAAS – ESP32 ATTENDANCE SYSTEM</h1>
+  <small>Owner: Athaar Ehsaas Ibaad · <span class="warn">DEMO MODE: data stays in this browser, not on an ESP32</span></small>
+  <nav id="nav"></nav>
+</header>
+<main id="app"><noscript>This prototype needs JavaScript.</noscript></main>
+<div id="toast" aria-live="polite"></div>
+<div id="modal"><div class="card" id="modalBox"></div></div>
+<div id="kb" aria-label="On-screen keyboard"></div>
+
+<script>
+"use strict";
+/* ========== helpers ========== */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const rand = n => crypto.getRandomValues(new Uint8Array(n));
+const uid = p => p + "_" + [...rand(8)].map(b => b.toString(16).padStart(2, "0")).join("");
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+const unb64 = s => Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/")), c => c.charCodeAt(0));
+const pad = n => String(n).padStart(2, "0");
+const dayKey = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+const hhmm = (d = new Date()) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const when = ts => ts ? new Date(ts).toLocaleString() : "—";
+const badge = (good, yes, no) => `<span class="badge ${good ? "ok" : "warn"}">${good ? "✔ " + yes : "○ " + no}</span>`;
+
+function toast(msg, bad) {
+  const d = document.createElement("div");
+  d.textContent = msg; if (bad) d.className = "bad";
+  $("#toast").append(d);
+  setTimeout(() => d.remove(), bad ? 6000 : 3500);
+}
+
+/* ========== storage ========== */
+const KEY = "athaar_ehsaas_attendance_v1";
+const blank = () => ({ schema: 1, deviceId: uid("browser"), admin: null, users: [], attendance: [], activity: [],
+  settings: { backend: "", notify: true, lateAfter: "09:00", osk: true } });
+let db;
+try {
+  const raw = localStorage.getItem(KEY);
+  db = raw ? JSON.parse(raw) : blank();
+  if (!db || !Array.isArray(db.users)) throw 0;
+} catch {
+  db = blank();
+  setTimeout(() => toast("Saved data could not be read. Starting empty.", true), 100);
+}
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(db)); return true; }
+  catch { toast("Could not save: browser storage is blocked or full.", true); return false; }
+}
+function log(text) {
+  db.activity.unshift({ ts: Date.now(), text });
+  db.activity.length = Math.min(db.activity.length, 100);
+  save();
+}
+const getUser = id => db.users.find(u => u.id === id);
+const missing = u => [
+  !u.name && "Full Name", !u.idCard && "ID Card Number", !u.credential && "Mobile Fingerprint",
+  !u.nfc && "NFC Card", !u.email1 && "Primary Gmail"].filter(Boolean);
+const regBadge = u => badge(!missing(u).length, "Registration complete", "Draft / incomplete");
+const emailState = (u, n) => !u["email" + n] ? '<span class="badge muted">Not provided</span>'
+  : badge(u["verified" + n], "Verified", "Not verified");
+
+/* ========== capability checks ========== */
+const isIPHost = () => /^[\d.]+$|:/.test(location.hostname);
+function webauthnProblem() {
+  if (location.protocol === "file:" || location.protocol === "content:")
+    return "Fingerprint cannot work when the file is opened directly. Host it on HTTPS (for example GitHub Pages) or use http://localhost.";
+  if (!window.isSecureContext) return "This page is not secure. Open it over HTTPS or http://localhost.";
+  if (!window.PublicKeyCredential || !navigator.credentials || !crypto.subtle)
+    return "This browser does not support WebAuthn. Use an up-to-date Google Chrome.";
+  if (isIPHost()) return "WebAuthn does not accept an IP address. Use a domain name or localhost.";
+  return "";
+}
+function nfcProblem() {
+  if (location.protocol === "file:" || location.protocol === "content:" || !window.isSecureContext)
+    return "Web NFC needs HTTPS or localhost.";
+  if (!("NDEFReader" in window)) return "Web NFC is not available here. It works only in Chrome on Android phones with NFC (not desktop or iPhone).";
+  if (window.top !== window) return "Web NFC cannot run inside an embedded frame. Open the page directly.";
+  return "";
+}
+
+/* ========== WebAuthn ========== */
+function authError(e) {
+  return ({
+    NotAllowedError: "Cancelled, timed out, or not allowed. Please try again.",
+    NotSupportedError: "This device cannot create the requested passkey.",
+    SecurityError: "Domain/security error. Use HTTPS on a proper domain, or localhost.",
+    InvalidStateError: "This authenticator is already registered.",
+    ConstraintError: "No screen lock or biometric is set up. Add a fingerprint in Android Settings.",
+    AbortError: "Authentication was aborted."
+  })[e.name] || e.message || "Authentication failed.";
+}
+function checkClient(json, type, challenge) {
+  const c = JSON.parse(new TextDecoder().decode(json));
+  if (c.type !== type || c.challenge !== b64(challenge) || c.origin !== location.origin)
+    throw new Error("Authenticator response did not match this request.");
+}
+async function checkAuthData(buf) {
+  const a = new Uint8Array(buf);
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(location.hostname)));
+  if (!hash.every((b, i) => b === a[i])) throw new Error("Credential belongs to a different website.");
+  if (!(a[32] & 1) || !(a[32] & 4)) throw new Error("The device did not verify the user (fingerprint / screen lock).");
+}
+async function registerPasskey(name, idCard) {
+  const p = webauthnProblem(); if (p) throw new Error(p);
+  if (!await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable())
+    throw new Error("No built-in biometric/screen lock authenticator found. Set up a screen lock and fingerprint first.");
+  const challenge = rand(32);
+  let cred;
+  try {
+    cred = await navigator.credentials.create({ publicKey: {
+      challenge,
+      rp: { name: "Athaar Ehsaas Attendance" },
+      user: { id: rand(32), name: idCard, displayName: name },
+      pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: "platform", userVerification: "required", residentKey: "preferred" },
+      attestation: "none", timeout: 60000
+    }});
+  } catch (e) { throw new Error(authError(e)); }
+  const r = cred.response;
+  checkClient(r.clientDataJSON, "webauthn.create", challenge);
+  if (!r.getPublicKey || !r.getAuthenticatorData) throw new Error("Browser is too old. Update Chrome.");
+  await checkAuthData(r.getAuthenticatorData());
+  const key = r.getPublicKey();
+  if (!key) throw new Error("The authenticator did not return a usable public key.");
+  return { id: b64(cred.rawId), publicKey: b64(key), alg: r.getPublicKeyAlgorithm(), rpId: location.hostname, createdAt: Date.now() };
+}
+function derToRaw(der) { // ECDSA DER signature -> 64-byte r||s for WebCrypto
+  const d = new Uint8Array(der), out = new Uint8Array(64);
+  let o = d[1] & 128 ? 2 + (d[1] & 127) : 2;
+  for (const at of [0, 32]) {
+    const len = d[o + 1]; let v = d.slice(o + 2, o + 2 + len); o += 2 + len;
+    while (v.length > 32) v = v.slice(1);
+    out.set(v, at + 32 - v.length);
+  }
+  return out;
+}
+async function verifyPasskey(user) {
+  const p = webauthnProblem(); if (p) throw new Error(p);
+  const c = user.credential;
+  if (!c) throw new Error("This user has no registered fingerprint.");
+  if (c.rpId !== location.hostname) throw new Error(`This passkey was registered on "${c.rpId}". Open that address or replace the fingerprint.`);
+  const challenge = rand(32);
+  let a;
+  try {
+    a = await navigator.credentials.get({ publicKey: {
+      challenge, userVerification: "required", timeout: 60000,
+      allowCredentials: [{ type: "public-key", id: unb64(c.id) }]
+    }});
+  } catch (e) { throw new Error(authError(e)); }
+  if (b64(a.rawId) !== c.id) throw new Error("Wrong credential used.");
+  const r = a.response;
+  checkClient(r.clientDataJSON, "webauthn.get", challenge);
+  await checkAuthData(r.authenticatorData);
+  const ec = c.alg === -7;
+  const key = await crypto.subtle.importKey("spki", unb64(c.publicKey),
+    ec ? { name: "ECDSA", namedCurve: "P-256" } : { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+  const hash = await crypto.subtle.digest("SHA-256", r.clientDataJSON);
+  const data = new Uint8Array(r.authenticatorData.byteLength + 32);
+  data.set(new Uint8Array(r.authenticatorData)); data.set(new Uint8Array(hash), r.authenticatorData.byteLength);
+  const ok = await crypto.subtle.verify(ec ? { name: "ECDSA", hash: "SHA-256" } : { name: "RSASSA-PKCS1-v1_5" },
+    key, ec ? derToRaw(r.signature) : r.signature, data);
+  if (!ok) throw new Error("Signature check failed.");
+  return true;
+}
+
+/* ========== Web NFC ========== */
+let nfcAbort = null;
+function stopNfc() { if (nfcAbort) nfcAbort.abort(); nfcAbort = null; }
+function readNfc() {
+  const p = nfcProblem(); if (p) return Promise.reject(new Error(p));
+  stopNfc();
+  const ctl = nfcAbort = new AbortController();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { fail("No card detected in 30 seconds."); }, 30000);
+    const done = () => { clearTimeout(timer); ctl.abort(); };
+    const fail = m => { reject(new Error(m)); done(); };
+    ctl.signal.addEventListener("abort", () => { clearTimeout(timer); reject(new Error("NFC scan stopped.")); });
+    const reader = new NDEFReader();
+    reader.onreading = ev => {
+      if (!ev.serialNumber) return fail("This card did not expose an identifier, so it cannot be used.");
+      const records = [...ev.message.records].map(r => {
+        let text = "";
+        if (r.data && (r.recordType === "text" || r.recordType === "url"))
+          text = new TextDecoder(r.encoding || "utf-8").decode(r.data);
+        return r.recordType + (text ? ": " + text.slice(0, 80) : "");
+      });
+      resolve({ serial: ev.serialNumber.toUpperCase(), records, scannedAt: Date.now() });
+      done();
+    };
+    reader.onreadingerror = () => toast("Card detected but unreadable. Hold it still, or try an NTAG213/215 card.", true);
+    reader.scan({ signal: ctl.signal }).catch(e => fail(
+      e.name === "NotAllowedError" ? "NFC permission was denied." :
+      e.name === "NotSupportedError" ? "This device has no usable NFC hardware." :
+      "Could not start NFC. Check that NFC is switched on. " + e.message));
+  });
+}
+const cardOwner = (serial, exceptId) => db.users.find(u => u.id !== exceptId && u.nfc && u.nfc.serial === serial);
+const nfcInfo = n => n ? `<dl><dt>Card identifier</dt><dd class="mono">${esc(n.serial)}</dd>
+  <dt>NDEF records</dt><dd>${esc(n.records.join(", ") || "none")}</dd><dt>Scanned</dt><dd>${esc(when(n.scannedAt))}</dd></dl>` : "";
+const NFC_NOTE = `<div class="note">Web NFC works only in Chrome on Android with NFC switched on, over HTTPS/localhost, with the screen unlocked. Mainly NDEF-compatible tags work; bank cards, many MIFARE Classic and 125 kHz RFID cards will not. A card identifier can be cloned, which is why fingerprint is also required.</div>`;
+const FP_NOTE = `<div class="note">WebAuthn asks Android to verify you and returns only a cryptographic proof. This page never sees or stores a fingerprint image or template. Android may offer PIN/pattern instead of fingerprint, and the browser cannot tell which was used. Any finger enrolled on that phone will pass. This is <b>not</b> enrollment on an ESP32 fingerprint sensor.</div>`;
+
+/* ========== email backend ========== */
+async function api(path, body) {
+  if (!db.settings.backend) throw new Error("No email backend configured. Add its URL in System Settings. Nothing was sent or verified.");
+  let res;
+  try {
+    res = await fetch(db.settings.backend + path, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
+  } catch { throw new Error("Cannot reach the email backend (offline, wrong URL, or CORS blocked)."); }
+  if (!res.ok) throw new Error("Email backend returned error " + res.status + ".");
+  try { return await res.json(); } catch { throw new Error("Email backend sent an invalid reply."); }
+}
+const gmailOk = v => /^[a-z0-9](?!.*\.\.)[a-z0-9.+_-]*(?<!\.)@(gmail|googlemail)\.com$/i.test(v);
+
+async function notify(user, rec) {
+  if (!db.settings.notify) return;
+  const to = [1, 2].filter(n => user["email" + n] && user["verified" + n]).map(n => user["email" + n]);
+  if (!to.length || !db.settings.backend) return log(`No email sent for ${user.name} (${!to.length ? "no verified address" : "no backend"})`);
+  try {
+    const r = await api("/notify", { to, subject: `Attendance ${rec.type}: ${user.name}`,
+      text: `${user.name} (${user.idCard}) ${rec.type} at ${rec.time} on ${rec.date}. Status: ${rec.status}.`, record: rec });
+    if (r.sent !== true) throw new Error("Backend did not confirm sending.");
+    log("Backend reported email sent for " + user.name);
+  } catch (e) { log("Email failed for " + user.name + ": " + e.message); toast("Attendance saved, but email failed: " + e.message, true); }
+}
+
+/* ========== admin auth ========== */
+let admin = false, fails = 0, lockUntil = 0, wanted = "dashboard";
+async function hashPass(pass, salt) {
+  if (!crypto.subtle) throw new Error("Admin login needs HTTPS or localhost in this browser.");
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveBits"]);
+  return b64(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: unb64(salt), iterations: 150000 }, k, 256));
+}
+
+/* ========== modal ========== */
+function modal(html, setup) {
+  $("#modalBox").innerHTML = html; $("#modal").style.display = "block";
+  setup && setup($("#modalBox"));
+}
+function closeModal() { $("#modal").style.display = "none"; $("#modalBox").innerHTML = ""; hideKb(); }
+function ask(title, text, yes = "Delete") {
+  return new Promise(res => modal(`<h3>${esc(title)}</h3><p>${esc(text)}</p><div class="row">
+    <button class="danger" id="mYes">${esc(yes)}</button><button class="alt" id="mNo">Cancel</button></div>`, box => {
+    $("#mYes", box).onclick = () => { closeModal(); res(true); };
+    $("#mNo", box).onclick = () => { closeModal(); res(false); };
+  }));
+}
+// Run an async action with the button disabled and errors shown
+async function busy(btn, fn) {
+  btn.disabled = true;
+  try { await fn(); } catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
+}
+
+/* ========== screens ========== */
+const app = $("#app");
+const screens = {};
+let session = null; // attendance in progress
+
+screens.home = () => {
+  const probs = [webauthnProblem(), nfcProblem()].filter(Boolean);
+  const u = session && getUser(session.userId);
+  const todays = u ? db.attendance.filter(a => a.userId === u.id && a.date === dayKey()) : [];
+  app.innerHTML = `
+  <div class="card center"><div class="clock" id="clock"></div><div id="date" class="muted"></div></div>
+  <div class="two">
+  <div class="card"><h3>🛡️ Dual-factor attendance</h3>
+    <p><b>Step 1:</b> tap your NFC card. <b>Step 2:</b> verify your fingerprint.</p>
+    <div class="row"><button id="aNfc">💳 1. Scan NFC Card</button>
+    <button id="aFp" ${u ? "" : "disabled"}>👆 2. Verify Fingerprint</button>
+    <button class="alt" id="aReset">Reset</button></div>
+    <p class="muted" id="aMsg" style="margin-top:8px"></p>
+  </div>
+  <div class="card"><h3>📋 Attendance status</h3><dl>
+    <dt>User Name</dt><dd>${esc(u?.name || "—")}</dd>
+    <dt>ID Card Number</dt><dd>${esc(u?.idCard || "—")}</dd>
+    <dt>NFC verification</dt><dd>${badge(!!u, "Card matched", "Waiting")}</dd>
+    <dt>Fingerprint verification</dt><dd>${badge(session?.done, "Fingerprint Verified", "Waiting")}</dd>
+    <dt>Attendance Status</dt><dd>${session?.done ? `<b class="ok">${esc(session.done)}</b>` : todays.length ? esc(todays.map(a => a.type + " " + a.time).join(", ")) : "Not marked"}</dd>
+  </dl></div></div>
+  ${probs.length ? `<div class="card"><h3>⚠️ Device check</h3>${probs.map(p => `<p class="warn">• ${esc(p)}</p>`).join("")}</div>` : ""}`;
+  tick();
+  $("#aReset").onclick = () => { stopNfc(); session = null; render(); };
+  $("#aNfc").onclick = e => busy(e.currentTarget, async () => {
+    session = null; $("#aFp").disabled = true; $("#aMsg").textContent = "Hold the card against the back of the phone…";
+    try {
+      const card = await readNfc();
+      if (location.hash.slice(1) && !location.hash.startsWith("#home")) return;
+      const user = cardOwner(card.serial);
+      if (!user) throw new Error("Unknown card " + card.serial + ". Ask the admin to register it.");
+      if (missing(user).length) throw new Error("Registration is incomplete for " + user.name + ".");
+      session = { userId: user.id, at: Date.now() };
+      render();
+    } finally { if ($("#aMsg")) $("#aMsg").textContent = ""; }
+  });
+  $("#aFp").onclick = e => busy(e.currentTarget, async () => {
+    const s = session, user = s && getUser(s.userId);
+    if (!user || s.done || Date.now() - s.at > 90000) { session = null; render(); throw new Error("Scan the NFC card again (valid for 90 seconds, once)."); }
+    await verifyPasskey(user);
+    if (session !== s || s.done) return;
+    const now = new Date();
+    const mine = db.attendance.filter(a => a.userId === user.id && a.date === dayKey(now));
+    if (mine.some(a => a.type === "check-out")) throw new Error("Check-in and check-out are already recorded today.");
+    const type = mine.length ? "check-out" : "check-in";
+    const rec = { id: uid("att"), userId: user.id, name: user.name, idCard: user.idCard, nfcSerial: user.nfc.serial,
+      ts: now.getTime(), date: dayKey(now), time: hhmm(now), type,
+      status: type === "check-out" ? "Checked out" : hhmm(now) > db.settings.lateAfter ? "Late" : "Present",
+      nfcVerified: true, fingerprintVerified: true, source: "browser-demo", deviceId: db.deviceId };
+    db.attendance.unshift(rec);
+    if (!save()) { db.attendance.shift(); return; }
+    s.done = `${rec.status} (${type} ${rec.time})`;
+    log(`${user.name}: ${type}`); toast("Attendance recorded for " + user.name);
+    if (location.hash === "" || location.hash === "#home") render();
+    notify(user, rec);
+  });
+};
+function tick() {
+  const c = $("#clock"); if (!c) return;
+  const d = new Date();
+  c.textContent = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  $("#date").textContent = d.toLocaleDateString([], { weekday: "long", year: "numeric", month: "long", day: "numeric" });
+}
+setInterval(tick, 1000);
+
+screens.login = () => {
+  const first = !db.admin;
+  app.innerHTML = `<form class="card" id="f" style="max-width:420px;margin:20px auto" novalidate>
+    <h2>🔐 ${first ? "Create Admin Password" : "Admin Login"}</h2>
+    <label for="p">Password ${first ? "(at least 8 characters)" : ""}</label><input id="p" type="password" autocomplete="off">
+    ${first ? '<label for="p2">Confirm password</label><input id="p2" type="password" autocomplete="off">' : ""}
+    <div class="err" id="e"></div>
+    <div class="row"><button>${first ? "Create & Sign in" : "Sign in"}</button>
+    ${first ? "" : '<button type="button" class="danger" id="wipe">Forgot password: erase all data</button>'}</div>
+    <div class="note">Prototype protection only. Anyone with developer access to this browser can read or change local data.</div></form>`;
+  $("#f").onsubmit = async ev => {
+    ev.preventDefault();
+    const p = $("#p").value, err = m => $("#e").textContent = m;
+    const btn = $("#f button"); if (btn.disabled) return;
+    if (Date.now() < lockUntil) return err("Too many attempts. Wait 30 seconds.");
+    btn.disabled = true;
+    try {
+      if (first) {
+        if (p.length < 8) return err("Use at least 8 characters.");
+        if (p !== $("#p2").value) return err("Passwords do not match.");
+        const salt = b64(rand(16));
+        db.admin = { salt, hash: await hashPass(p, salt) }; save(); log("Admin password created");
+      } else if (await hashPass(p, db.admin.salt) !== db.admin.hash) {
+        if (++fails >= 5) { lockUntil = Date.now() + 30000; fails = 0; }
+        return err("Wrong password.");
+      }
+      admin = true; fails = 0; hideKb(); go(wanted);
+    } catch (e) { err(e.message); } finally { btn.disabled = false; }
+  };
+  if (!first) $("#wipe").onclick = wipe;
+};
+async function wipe() {
+  if (!await ask("Erase all data?", "This deletes every user, attendance record, setting and the admin password in this browser. It cannot be undone.", "Erase everything")) return;
+  localStorage.removeItem(KEY); db = blank(); admin = false; session = null; go("home"); render(); toast("All local data erased.");
+}
+
+screens.dashboard = () => {
+  const U = db.users, today = db.attendance.filter(a => a.date === dayKey());
+  const emails = U.flatMap(u => [1, 2].filter(n => u["email" + n]).map(n => u["verified" + n]));
+  const stat = (i, v, t) => `<div class="card stat">${i}<b>${v}</b><span>${t}</span></div>`;
+  app.innerHTML = `<h2>📊 Admin Dashboard</h2><div class="grid">
+    ${stat("👥", U.length, "Total Users")}
+    ${stat("📅", new Set(today.map(a => a.userId)).size, "Today's Attendance (people)")}
+    ${stat("👆", U.filter(u => u.credential).length, "Registered Fingerprints")}
+    ${stat("💳", U.filter(u => u.nfc).length, "Registered NFC Cards")}
+    ${stat("📧", emails.filter(Boolean).length + "/" + emails.length, "Email addresses verified")}
+    ${stat("📝", U.filter(u => missing(u).length).length, "Incomplete registrations")}</div>
+    <div class="row" style="margin:0 0 12px"><a class="btn" href="#register">➕ Add User</a><a class="btn alt" href="#fingerprint">👆 Fingerprint</a>
+    <a class="btn alt" href="#nfc">💳 NFC</a><a class="btn alt" href="#email">📧 Email Verification</a><button class="danger" id="out">Log out</button></div>
+    <div class="card"><h3>🕘 Recent Activity</h3>${db.activity.slice(0, 12).map(a =>
+      `<div class="item"><div>${esc(a.text)}</div><small class="muted">${esc(when(a.ts))}</small></div>`).join("") || '<p class="muted">No activity yet.</p>'}</div>`;
+  $("#out").onclick = () => { admin = false; go("home"); };
+};
+
+screens.register = id => {
+  const old = id && getUser(id);
+  if (id && !old) return go("users");
+  // Draft keeps existing credentials unless the admin replaces them
+  const d = { credential: old?.credential || null, nfc: old?.nfc || null };
+  const val = k => esc(old?.[k] || "");
+  app.innerHTML = `<h2>${old ? "✏️ Edit User" : "📝 User Registration"}</h2><form id="f" novalidate>
+  <div class="card">
+    <label for="name">1. Full Name *</label><input id="name" maxlength="80" value="${val("name")}" autocomplete="off">
+    <label for="idCard">2. ID Card Number * <span class="muted">(printed ID, not the NFC chip)</span></label><input id="idCard" maxlength="40" value="${val("idCard")}" autocomplete="off">
+  </div>
+  <div class="card"><h3>3. Mobile Fingerprint *</h3><p id="fpS"></p>
+    <div class="row"><button type="button" id="fpB"></button></div>${FP_NOTE}</div>
+  <div class="card"><h3>4. NFC Card *</h3><div id="nfcS"></div>
+    <div class="row"><button type="button" id="nfcB"></button><button type="button" class="alt" id="nfcX">Stop scan</button></div>${NFC_NOTE}</div>
+  <div class="card">
+    <label for="email1">5. Primary Gmail Address *</label><input id="email1" inputmode="email" autocapitalize="off" value="${val("email1")}" autocomplete="off">
+    <label for="email2">6. Secondary Gmail Address (optional)</label><input id="email2" inputmode="email" autocapitalize="off" value="${val("email2")}" autocomplete="off">
+    <div class="note">Verify addresses on the Email Verification screen after saving. Changing an address resets its verification.</div>
+  </div>
+  <div class="err" id="e" role="alert"></div>
+  <div class="row"><button>✅ ${old ? "Save Changes" : "Register User"}</button><button type="button" class="alt" id="draft">Save as Draft</button><a class="btn alt" href="#users">Cancel</a></div></form>`;
+  const form = $("#f");
+  const paint = () => {
+    $("#fpS").innerHTML = d.credential ? badge(true, "Fingerprint Verified") + ` <span class="muted">registered ${esc(when(d.credential.createdAt))}</span>` : badge(false, "", "Not registered");
+    $("#fpB").textContent = d.credential ? "Replace Mobile Fingerprint" : "Register Mobile Fingerprint";
+    $("#nfcS").innerHTML = d.nfc ? nfcInfo(d.nfc) : badge(false, "", "No card registered");
+    $("#nfcB").textContent = d.nfc ? "Replace NFC Card" : "Scan / Register NFC Card";
+  };
+  paint();
+  const f = k => $("#" + k).value.trim();
+  const dupId = () => db.users.some(u => u.id !== old?.id && u.idCard.toLowerCase() === f("idCard").toLowerCase());
+  $("#fpB").onclick = e => busy(e.currentTarget, async () => {
+    if (!f("name") || !f("idCard")) throw new Error("Enter Full Name and ID Card Number first.");
+    if (dupId()) throw new Error("That ID Card Number is already used.");
+    if (d.credential && !await ask("Replace fingerprint?", "The old credential will be replaced when you save.", "Replace")) return;
+    const c = await registerPasskey(f("name"), f("idCard"));
+    if (!form.isConnected) return;
+    d.credential = c; paint(); toast("Fingerprint Verified. Remember to save the user.");
+  });
+  $("#nfcB").onclick = e => busy(e.currentTarget, async () => {
+    if (d.nfc && !await ask("Replace NFC card?", "The old card will be replaced when you save.", "Replace")) return;
+    toast("Hold the NFC card against the phone…");
+    const card = await readNfc();
+    if (!form.isConnected) return;
+    const other = cardOwner(card.serial, old?.id);
+    if (other) throw new Error("This card already belongs to " + other.name + ".");
+    d.nfc = card; paint(); toast("Card read: " + card.serial);
+  });
+  $("#nfcX").onclick = stopNfc;
+  const submit = draft => {
+    const name = f("name"), idCard = f("idCard"), email1 = f("email1").toLowerCase(), email2 = f("email2").toLowerCase();
+    const errs = [];
+    if (name.length < 2) errs.push("Full Name is required (at least 2 characters).");
+    if (!idCard) errs.push("ID Card Number is required.");
+    else if (dupId()) errs.push("That ID Card Number is already used.");
+    if (email1 && !gmailOk(email1)) errs.push("Primary email must be a valid Gmail address (name@gmail.com).");
+    if (email2 && !gmailOk(email2)) errs.push("Secondary email must be a valid Gmail address, or left empty.");
+    if (email2 && email2 === email1) errs.push("Secondary email must differ from the primary one.");
+    if (d.nfc && cardOwner(d.nfc.serial, old?.id)) errs.push("This NFC card belongs to another user.");
+    if (!draft) {
+      if (!email1) errs.push("Primary Gmail Address is required.");
+      if (!d.credential) errs.push("Mobile Fingerprint Registration is required.");
+      if (!d.nfc) errs.push("NFC Card Registration is required.");
+    }
+    if (errs.length) return $("#e").textContent = errs.join("\n");
+    const u = { ...(getUser(old?.id) || { id: uid("usr"), createdAt: Date.now(), source: "browser-demo" }),
+      name, idCard, email1, email2, credential: d.credential, nfc: d.nfc, updatedAt: Date.now(),
+      verified1: !!old && old.email1 === email1 && !!getUser(old.id)?.verified1,
+      verified2: !!old && !!email2 && ((old.email2 === email2 && !!getUser(old.id)?.verified2)) };
+    const i = db.users.findIndex(x => x.id === u.id);
+    i < 0 ? db.users.push(u) : db.users[i] = u;
+    if (!save()) return;
+    log(`${old ? "Updated" : "Added"} user ${u.name}${missing(u).length ? " (draft)" : ""}`);
+    hideKb(); toast(missing(u).length ? "Saved as draft. Missing: " + missing(u).join(", ") : "User saved.");
+    go("user/" + u.id);
+  };
+  form.onsubmit = e => { e.preventDefault(); submit(false); };
+  $("#draft").onclick = () => submit(true);
+};
+
+async function deleteUser(id) {
+  const u = getUser(id);
+  if (!u || !await ask("Delete user?", `Delete ${u.name}? Past attendance records are kept in history. Remove the passkey separately in Google Password Manager if wanted.`)) return false;
+  db.users = db.users.filter(x => x.id !== id); if (session?.userId === id) session = null;
+  log("Deleted user " + u.name); toast("User deleted."); return true;
+}
+
+screens.users = () => {
+  app.innerHTML = `<h2>👥 User Management</h2><div class="card">
+    <input id="q" placeholder="🔍 Search name, ID card, email or NFC identifier"><div class="row"><a class="btn" href="#register">➕ Add User</a></div></div><div class="card" id="list"></div>`;
+  const draw = () => {
+    const q = $("#q").value.trim().toLowerCase();
+    const found = db.users.filter(u => [u.name, u.idCard, u.email1, u.email2, u.nfc?.serial].some(v => (v || "").toLowerCase().includes(q)));
+    $("#list").innerHTML = found.map(u => `<div class="item"><div><b>${esc(u.name)}</b><br><small class="muted">ID ${esc(u.idCard)}</small><br>
+      ${regBadge(u)} ${badge(u.credential, "Fingerprint", "No fingerprint")} ${badge(u.nfc, "NFC", "No NFC")} ${badge(u.verified1, "Email verified", "Email unverified")}</div>
+      <div class="row"><a class="btn" href="#user/${esc(u.id)}">View</a><a class="btn alt" href="#register/${esc(u.id)}">Edit</a><button class="danger" data-del="${esc(u.id)}">Delete</button></div></div>`).join("")
+      || `<p class="muted">${db.users.length ? "No user matches your search." : "No users yet. Tap Add User."}</p>`;
+    $$("[data-del]").forEach(b => b.onclick = async () => { if (await deleteUser(b.dataset.del)) draw(); });
+  };
+  $("#q").oninput = draw; draw();
+};
+
+screens.user = id => {
+  const u = getUser(id);
+  if (!u) return go("users");
+  const recs = db.attendance.filter(a => a.userId === u.id).slice(0, 10);
+  app.innerHTML = `<h2>🪪 User Details</h2><div class="card"><dl>
+    <dt>Full Name</dt><dd>${esc(u.name)}</dd><dt>ID Card Number</dt><dd>${esc(u.idCard)}</dd>
+    <dt>Registration</dt><dd>${regBadge(u)}</dd>
+    <dt>Fingerprint</dt><dd>${badge(u.credential, "Registered", "Not registered")}</dd>
+    <dt>NFC Card</dt><dd>${badge(u.nfc, "Registered", "Not registered")}</dd>
+    <dt>Primary Gmail</dt><dd>${esc(u.email1 || "—")}<br>${emailState(u, 1)}</dd>
+    <dt>Secondary Gmail</dt><dd>${esc(u.email2 || "—")}<br>${emailState(u, 2)}</dd>
+    <dt>Credential ID</dt><dd class="mono">${esc(u.credential?.id || "—")}</dd>
+    <dt>Created</dt><dd>${esc(when(u.createdAt))}</dd><dt>Data source</dt><dd>Local demo (browser)</dd></dl>
+    <div class="row"><a class="btn" href="#register/${esc(u.id)}">Edit</a><a class="btn alt" href="#fingerprint/${esc(u.id)}">Fingerprint</a>
+    <a class="btn alt" href="#nfc/${esc(u.id)}">NFC</a><a class="btn alt" href="#email/${esc(u.id)}">Email</a><button class="danger" id="del">Delete</button></div></div>
+    ${u.nfc ? `<div class="card"><h3>NFC card</h3>${nfcInfo(u.nfc)}</div>` : ""}
+    <div class="card"><h3>Recent attendance</h3>${recs.map(a => `<div class="item"><span>${esc(a.date)} ${esc(a.time)}</span><span>${esc(a.status)}</span></div>`).join("") || '<p class="muted">None yet.</p>'}</div>`;
+  $("#del").onclick = async () => { if (await deleteUser(u.id)) go("users"); };
+};
+
+function picker(route, id) {
+  return `<div class="card"><label for="sel">Select user</label><select id="sel" data-route="${route}"><option value="">— choose —</option>
+    ${db.users.map(u => `<option value="${esc(u.id)}" ${u.id === id ? "selected" : ""}>${esc(u.name)} (${esc(u.idCard)})</option>`).join("")}</select>
+    ${db.users.length ? "" : '<p class="muted">No users yet. <a class="btn" href="#register">Add User</a></p>'}</div>`;
+}
+function bindPicker() { $("#sel").onchange = e => go(e.target.dataset.route + (e.target.value ? "/" + e.target.value : "")); }
+
+screens.fingerprint = id => {
+  const u = getUser(id), p = webauthnProblem();
+  app.innerHTML = `<h2>👆 Fingerprint Registration</h2>${picker("fingerprint", id)}
+    ${p ? `<div class="card bad">${esc(p)}</div>` : ""}
+    ${u ? `<div class="card"><p>${badge(u.credential, "Fingerprint Verified (registered)", "Not registered")}</p>
+    ${u.credential ? `<p class="mono">Credential ID: ${esc(u.credential.id)}</p>` : ""}
+    <div class="row"><button id="reg">${u.credential ? "Replace Mobile Fingerprint" : "Register Mobile Fingerprint"}</button>
+    <button class="alt" id="test" ${u.credential ? "" : "disabled"}>Authenticate Again</button>
+    <button class="danger" id="rm" ${u.credential ? "" : "disabled"}>Remove</button></div><p id="res" class="ok" style="margin-top:8px"></p></div>` : ""}
+    <div class="card">${FP_NOTE}</div>`;
+  bindPicker(); if (!u) return;
+  const here = location.hash;
+  const update = (cred, msg) => {
+    const cur = getUser(u.id); if (!cur) return;
+    cur.credential = cred; cur.updatedAt = Date.now(); log(msg + " for " + cur.name); toast(msg + ".");
+    if (location.hash === here) render();
+  };
+  $("#reg").onclick = e => busy(e.currentTarget, async () => {
+    if (u.credential && !await ask("Replace fingerprint?", "The current credential will be replaced.", "Replace")) return;
+    update(await registerPasskey(u.name, u.idCard), "Fingerprint Verified and saved");
+  });
+  $("#test").onclick = e => busy(e.currentTarget, async () => {
+    const res = $("#res"); res.textContent = "";
+    await verifyPasskey(u);
+    res.textContent = "✔ Fingerprint Verified at " + new Date().toLocaleTimeString() + " (no attendance recorded)";
+    log("Authentication test passed for " + u.name);
+  });
+  $("#rm").onclick = async () => { if (await ask("Remove fingerprint?", "The user cannot mark attendance until a new one is registered.", "Remove")) update(null, "Fingerprint removed"); };
+};
+
+screens.nfc = id => {
+  const u = getUser(id), p = nfcProblem();
+  app.innerHTML = `<h2>💳 NFC Registration</h2>${picker("nfc", id)}
+    ${p ? `<div class="card bad">${esc(p)}</div>` : ""}
+    ${u ? `<div class="card">${u.nfc ? nfcInfo(u.nfc) : badge(false, "", "No card registered")}
+    <div class="row"><button id="scan">Scan / Register NFC Card</button><button class="alt" id="stop">Stop scan</button>
+    <button class="danger" id="rm" ${u.nfc ? "" : "disabled"}>Remove card</button></div></div><div id="found"></div>` : ""}
+    <div class="card">${NFC_NOTE}</div>`;
+  bindPicker(); if (!u) return;
+  const here = location.hash;
+  const update = (card, msg) => {
+    const cur = getUser(u.id); if (!cur) return;
+    cur.nfc = card; cur.updatedAt = Date.now(); log(msg + " for " + cur.name); toast(msg + "."); render();
+  };
+  $("#stop").onclick = stopNfc;
+  $("#scan").onclick = e => busy(e.currentTarget, async () => {
+    toast("Hold the NFC card against the phone…");
+    const card = await readNfc();
+    if (location.hash !== here) return;
+    const other = cardOwner(card.serial, u.id);
+    if (other) throw new Error("This card already belongs to " + other.name + ".");
+    $("#found").innerHTML = `<div class="card"><h3>Detected card</h3>${nfcInfo(card)}<div class="row"><button id="link">Associate with ${esc(u.name)}</button></div></div>`;
+    $("#link").onclick = () => cardOwner(card.serial, u.id) ? toast("Card is already in use.", true) : update(card, "NFC card associated");
+  });
+  $("#rm").onclick = async () => { if (await ask("Remove NFC card?", "The user cannot mark attendance until a card is registered.", "Remove")) update(null, "NFC card removed"); };
+};
+
+screens.email = id => {
+  const u = getUser(id);
+  const block = n => {
+    const addr = u["email" + n], title = n === 1 ? "Primary Gmail" : "Secondary Gmail (optional)";
+    return `<div class="card"><h3>${title}</h3><p>${esc(addr || "—")}</p><p>${emailState(u, n)}</p>
+    ${addr && !u["verified" + n] ? `<div class="row"><button data-send="${n}">Send verification code</button></div>
+      <label for="code${n}">Code from email</label><input id="code${n}" inputmode="numeric" maxlength="12" autocomplete="one-time-code">
+      <div class="row"><button class="alt" data-verify="${n}">Verify code</button></div>` : ""}</div>`;
+  };
+  app.innerHTML = `<h2>📧 Email Verification</h2>${picker("email", id)}
+    ${db.settings.backend ? "" : '<div class="card warn">No email backend is configured, so no email can be sent or verified. <a class="btn" href="#settings">Open Settings</a></div>'}
+    ${u ? block(1) + block(2) : ""}`;
+  bindPicker(); if (!u) return;
+  $$("[data-send]").forEach(b => b.onclick = () => busy(b, async () => {
+    const email = u["email" + b.dataset.send];
+    const r = await api("/send-code", { email, userId: u.id });
+    if (r.sent !== true) throw new Error("The backend did not confirm that the email was sent.");
+    log("Backend reported verification code sent to " + email); toast("Backend reports the code was sent. Check the inbox.");
+  }));
+  $$("[data-verify]").forEach(b => b.onclick = () => busy(b, async () => {
+    const n = b.dataset.verify, email = u["email" + n], code = $("#code" + n).value.trim();
+    if (!code) throw new Error("Enter the code from the email.");
+    const r = await api("/verify", { email, userId: u.id, code });
+    if (r.verified !== true) throw new Error("The code is wrong or expired.");
+    const cur = getUser(u.id); if (!cur || cur["email" + n] !== email) return;
+    cur["verified" + n] = true; log("Email verified: " + email); toast("Email verified.");
+    if (location.hash === "#email/" + u.id) render();
+  }));
+};
+
+function download(name, text, type) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+screens.settings = () => {
+  const s = db.settings;
+  const row = (a, b) => `<tr><td>${a}</td><td>${b}</td></tr>`;
+  app.innerHTML = `<h2>⚙️ System Settings</h2>
+  <form class="card" id="f" novalidate><h3>General</h3>
+    <label for="backend">Email backend URL (HTTPS, or http://localhost)</label><input id="backend" inputmode="url" autocapitalize="off" value="${esc(s.backend)}" placeholder="https://your-server.example/api">
+    <label for="late">Check-in is "Late" after</label><input id="late" type="time" value="${esc(s.lateAfter)}">
+    <label for="notify">Email notifications (needs backend + verified address)</label><select id="notify"><option value="1">On</option><option value="0" ${s.notify ? "" : "selected"}>Off</option></select>
+    <label for="osk">Keyboard shown first</label><select id="osk"><option value="1">Built-in on-screen keyboard</option><option value="0" ${s.osk ? "" : "selected"}>Phone's normal keyboard</option></select>
+    <div class="err" id="e"></div><div class="row"><button>Save Settings</button></div></form>
+  <form class="card" id="pw" novalidate><h3>Change admin password</h3>
+    <label for="cur">Current</label><input id="cur" type="password"><label for="nw">New (8+ characters)</label><input id="nw" type="password">
+    <div class="row"><button>Change Password</button></div></form>
+  <div class="card"><h3>Data</h3><p class="muted">Browser device ID: <span class="mono">${esc(db.deviceId)}</span></p>
+    <p>ESP32 hardware: <span class="badge warn">Not connected (not implemented in this prototype)</span></p>
+    <div class="row"><button id="exp">Export JSON</button><button class="danger" id="wipe">Erase all data</button></div></div>
+  <div class="card"><h3>What works where</h3><table><tr><th>Feature</th><th>Requirement</th></tr>
+    ${row("Screens, users, search, history, keyboard, export", "Any modern browser")}
+    ${row("Admin password", "Secure context in most browsers")}
+    ${row("Fingerprint (WebAuthn)", "HTTPS or localhost + screen lock/biometric")}
+    ${row("NFC scan (Web NFC)", "HTTPS or localhost + Chrome on Android + NFC hardware")}
+    ${row("Attendance marking", "Both of the above")}
+    ${row("Email verification and notifications", "Your own backend server")}
+    ${row("ESP32 reader, sensor, sync", "Hardware + firmware + backend (future)")}</table></div>`;
+  $("#f").onsubmit = e => {
+    e.preventDefault();
+    const url = $("#backend").value.trim().replace(/\/+$/, "");
+    if (url && !/^(https:\/\/[^\s/]+|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?)(\/\S*)?$/i.test(url))
+      return $("#e").textContent = "Backend URL must start with https:// (or http://localhost).";
+    if (url !== s.backend) db.users.forEach(u => { u.verified1 = u.verified2 = false; }); // trust belongs to one backend
+    Object.assign(s, { backend: url, lateAfter: $("#late").value || "09:00", notify: $("#notify").value === "1", osk: $("#osk").value === "1" });
+    $("#e").textContent = ""; log("Settings updated"); toast("Settings saved.");
+  };
+  $("#pw").onsubmit = async e => {
+    e.preventDefault();
+    try {
+      const cur = $("#cur").value, nw = $("#nw").value;
+      if (await hashPass(cur, db.admin.salt) !== db.admin.hash) throw new Error("Current password is wrong.");
+      if (nw.length < 8) throw new Error("New password needs 8+ characters.");
+      const salt = b64(rand(16)); db.admin = { salt, hash: await hashPass(nw, salt) };
+      $("#pw").reset(); log("Admin password changed"); toast("Password changed.");
+    } catch (er) { toast(er.message, true); }
+  };
+  $("#exp").onclick = () => { const { admin: _, ...data } = db; download("attendance-data.json", JSON.stringify(data, null, 2), "application/json"); };
+  $("#wipe").onclick = wipe;
+};
+
+screens.history = () => {
+  app.innerHTML = `<h2>🗂️ Attendance History</h2><div class="card"><input id="q" placeholder="🔍 Search name or ID card">
+    <label for="day">Date</label><input id="day" type="date"><div class="row"><button class="alt" id="all">Show all dates</button><button id="csv">Export CSV</button></div></div><div class="card" id="list"></div>`;
+  const filtered = () => {
+    const q = $("#q").value.trim().toLowerCase(), day = $("#day").value;
+    return db.attendance.filter(a => (!day || a.date === day) && (a.name + " " + a.idCard).toLowerCase().includes(q));
+  };
+  const draw = () => {
+    $("#list").innerHTML = filtered().map(a => `<div class="item"><div><b>${esc(a.name)}</b> <small class="muted">ID ${esc(a.idCard)}</small><br>
+      ${esc(a.date)} ${esc(a.time)} · ${esc(a.type)} · <b>${esc(a.status)}</b><br>
+      ${badge(a.nfcVerified, "NFC", "NFC")} ${badge(a.fingerprintVerified, "Fingerprint", "Fingerprint")}
+      <span class="badge muted">${a.source === "esp32" ? "ESP32 hardware" : "Browser demo"}</span>${a.editedAt ? ' <span class="badge warn">Edited by admin</span>' : ""}
+      ${a.note ? `<br><small>📝 ${esc(a.note)}</small>` : ""}</div>
+      <div class="row"><button class="alt" data-edit="${esc(a.id)}">Edit</button><button class="danger" data-del="${esc(a.id)}">Delete</button></div></div>`).join("")
+      || '<p class="muted">No attendance records.</p>';
+    $$("[data-del]").forEach(b => b.onclick = async () => {
+      if (!await ask("Delete record?", "This attendance record will be removed.")) return;
+      db.attendance = db.attendance.filter(a => a.id !== b.dataset.del); log("Attendance record deleted"); draw();
+    });
+    $$("[data-edit]").forEach(b => b.onclick = () => {
+      const a = db.attendance.find(x => x.id === b.dataset.edit);
+      modal(`<h3>Edit record: ${esc(a.name)}</h3><label>Date</label><input id="ed" type="date" value="${esc(a.date)}">
+        <label>Time</label><input id="et" type="time" value="${esc(a.time)}">
+        <label>Status</label><select id="es">${["Present", "Late", "Checked out", "Excused", "Invalid"].map(x => `<option ${x === a.status ? "selected" : ""}>${x}</option>`).join("")}</select>
+        <label for="en">Note</label><input id="en" maxlength="200" value="${esc(a.note || "")}">
+        <div class="row"><button id="ok">Save</button><button class="alt" id="no">Cancel</button></div>`, box => {
+        $("#no", box).onclick = closeModal;
+        $("#ok", box).onclick = () => {
+          const date = $("#ed").value, time = $("#et").value;
+          if (!date || !time) return toast("Date and time are required.", true);
+          Object.assign(a, { date, time, ts: new Date(date + "T" + time).getTime(), status: $("#es").value, note: $("#en").value.trim(), editedAt: Date.now() });
+          log("Attendance record edited for " + a.name); closeModal(); draw();
+        };
+      });
+    });
+  };
+  $("#q").oninput = draw; $("#day").onchange = draw;
+  $("#all").onclick = () => { $("#day").value = ""; draw(); };
+  $("#csv").onclick = () => {
+    const rows = filtered(); if (!rows.length) return toast("Nothing to export.", true);
+    const cols = ["date", "time", "type", "status", "name", "idCard", "nfcVerified", "fingerprintVerified", "source", "note"];
+    const cell = v => { let s = String(v ?? ""); if (/^[=+\-@]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+    download("attendance.csv", [cols.join(","), ...rows.map(r => cols.map(c => cell(r[c])).join(","))].join("\n"), "text/csv");
+  };
+  draw();
+};
+
+/* ========== router ========== */
+const NAV = [["home", "🏠 Attendance"], ["dashboard", "📊 Dashboard"], ["register", "📝 Register"], ["users", "👥 Users"], ["history", "🗂️ History"],
+  ["fingerprint", "👆 Fingerprint"], ["nfc", "💳 NFC"], ["email", "📧 Email"], ["settings", "⚙️ Settings"], ["login", "🔐 Admin Login"]];
+function render() {
+  let [name, id] = (location.hash.slice(1) || "home").split("/");
+  if (!screens[name]) name = "home";
+  stopNfc(); closeModal();
+  if (name !== "home" && name !== "login" && !admin) { wanted = location.hash.slice(1); name = "login"; id = undefined; }
+  const active = name === "user" ? "users" : name;
+  $("#nav").innerHTML = NAV.filter(([k]) => !(admin && k === "login")).map(([k, t]) => `<a href="#${k}" class="${k === active ? "on" : ""}">${t}</a>`).join("");
+  screens[name](id);
+}
+function go(route) { location.hash === "#" + route ? render() : location.hash = route; }
+addEventListener("hashchange", () => { render(); scrollTo(0, 0); });
+
+/* ========== on-screen keyboard ========== */
+const kb = $("#kb");
+let target = null, shift = 0, symbols = false; // shift: 0 off, 1 once, 2 caps lock
+const typable = el => el && el.matches && el.matches("input:not([type=date]):not([type=time]), textarea");
+function setMode(el) {
+  if (!("mode" in el.dataset)) el.dataset.mode = el.getAttribute("inputmode") || "text";
+  el.setAttribute("inputmode", db.settings.osk ? "none" : el.dataset.mode);
+}
+function drawKb() {
+  const rows = symbols
+    ? ["1234567890", "@#$_&-+()/", "*\"':;!?.,=", "%^[]{}<>|\\~`"]
+    : ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm@."];
+  const key = c => `<button type="button" data-k="${esc(c)}">${esc(shift && !symbols ? c.toUpperCase() : c)}</button>`;
+  const act = (a, t, cls = "wide") => `<button type="button" class="${cls}" data-a="${a}">${t}</button>`;
+  kb.innerHTML = rows.map((r, i) => `<div class="kr">${i === 3 && !symbols ? act("shift", shift === 2 ? "⇪" : "⇧", "wide" + (shift ? " on" : "")) : ""}
+    ${[...r].map(key).join("")}${i === 3 ? act("back", "⌫") : ""}</div>`).join("") +
+    `<div class="kr">${act("sym", symbols ? "ABC" : "#+=")}${act("native", db.settings.osk ? "📱 Phone" : "⌨ Built-in")}${act("space", "Space", "space")}${act("enter", "Enter ↵")}${act("hide", "✕")}</div>`;
+}
+function showKb(el) {
+  target = el; drawKb(); kb.style.display = "block"; document.body.classList.add("kb-open");
+  setTimeout(() => el.isConnected && el.scrollIntoView({ block: "center", behavior: "smooth" }), 60);
+}
+function hideKb() { kb.style.display = "none"; document.body.classList.remove("kb-open"); target = null; }
+function insert(text, back) {
+  let s, e;
+  try { s = target.selectionStart; e = target.selectionEnd; } catch {}
+  if (s == null) s = e = target.value.length;
+  if (back && s === e) s = Math.max(0, s - 1);
+  const next = target.value.slice(0, s) + text + target.value.slice(e);
+  if (!back && target.maxLength > 0 && next.length > target.maxLength) return;
+  target.value = next;
+  try { target.setSelectionRange(s + text.length, s + text.length); } catch {}
+  target.dispatchEvent(new Event("input", { bubbles: true }));
+}
+document.addEventListener("focusin", e => {
+  if (typable(e.target)) { setMode(e.target); showKb(e.target); }
+});
+// Close only after the tap has landed, so the page does not shift under the finger
+document.addEventListener("click", e => {
+  if (target && !kb.contains(e.target) && !typable(e.target) && !e.target.closest("label") && !typable(document.activeElement)) hideKb();
+});
+document.addEventListener("pointerdown", e => { if (typable(e.target)) { setMode(e.target); if (document.activeElement === e.target) showKb(e.target); } });
+kb.addEventListener("pointerdown", e => e.preventDefault()); // keep focus in the input
+kb.addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b || !target) return;
+  const { k, a } = b.dataset;
+  if (k !== undefined) {
+    insert(shift && !symbols ? k.toUpperCase() : k);
+    if (shift === 1) { shift = 0; drawKb(); }
+    return;
+  }
+  if (a === "back") insert("", true);
+  if (a === "space") insert(" ");
+  if (a === "shift") { shift = (shift + 1) % 3; drawKb(); }
+  if (a === "sym") { symbols = !symbols; drawKb(); }
+  if (a === "hide") { target.blur(); hideKb(); }
+  if (a === "native") {
+    db.settings.osk = !db.settings.osk; save();
+    const el = target; el.blur(); setMode(el); el.focus();
+  }
+  if (a === "enter") {
+    if (target.tagName === "TEXTAREA") return insert("\n");
+    const form = target.closest("form, #modalBox");
+    const fields = form ? $$("input", form).filter(typable) : [];
+    const next = fields[fields.indexOf(target) + 1];
+    if (next) next.focus();
+    else if (form && form.tagName === "FORM") form.requestSubmit();
+    else { target.blur(); hideKb(); }
+  }
+});
+
+render();
+</script>
+</body>
+</html>
